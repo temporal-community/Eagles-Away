@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GOAL_LEFT, GOAL_RIGHT, KEEPER_SPEED, REACH, type GoalieState, aim, ballAt, initialGoalie, start, step } from "./goalie";
+import { GOAL_LEFT, GOAL_LINE, GOAL_RIGHT, KEEPER_SPEED, REACH, type GoalieState, aim, ballAt, initialGoalie, resultAt, start, step } from "./goalie";
 
 // Plays until the next shot resolves, holding Ziggy wherever `keeper` says once the ball is kicked.
 function playShot(state: GoalieState, keeper: (target: number) => number, random: () => number) {
@@ -29,6 +29,26 @@ describe("goalie game", () => {
     const conceded = playShot(saved.state, x => (x > 0.5 ? GOAL_LEFT : GOAL_RIGHT), random);
     expect(conceded.outcome).toBe("goal");
     expect(conceded.state).toMatchObject({ saves: 1, goals: 1, streak: 0, best: 1 });
+    expect(resultAt(conceded.state)).toMatchObject({ outcome: "goal" });
+  });
+
+  it.each([-1, 1])("parries the ball away on the side it hit (%i) before the next shot", side => {
+    const random = seq(0.5, 0.5, 0.5);
+    const saved = playShot(start(initialGoalie()), x => x - side * REACH / 2, random);
+    expect(resultAt(saved.state)).toMatchObject({ outcome: "save", x: 0.5, y: GOAL_LINE });
+
+    const parry = step(saved.state, 0.2, random);
+    const ball = resultAt(parry.state);
+    if (ball?.outcome !== "save") throw new Error("saved ball disappeared at impact");
+    expect((ball.x - 0.5) * side).toBeGreaterThan(0.1);
+    expect(ball.y).toBeLessThan(GOAL_LINE - 0.1);
+
+    const windUp = step(parry.state, 0.6, random);
+    expect(resultAt(windUp.state)).toBeNull();
+    expect(windUp.state.shot).toBeNull();
+    const next = step(windUp.state, 0.5, random);
+    expect(next.state.shot).not.toBeNull();
+    expect(next.state.saves).toBe(1);
   });
 
   it("judges the save where the ball crosses the line, within REACH", () => {

@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useId, useRef, useState } from "react";
-import { GOAL_LEFT, GOAL_LINE, GOAL_RIGHT, SPOT_Y, type GoalieState, aim, ballAt, initialGoalie, start, step } from "../lib/goalie";
+import { GOAL_LEFT, GOAL_LINE, GOAL_RIGHT, SPOT_Y, type GoalieState, aim, ballAt, initialGoalie, resultAt, start, step } from "../lib/goalie";
 
 const BEST_KEY = "cpfc-goalie-best";
-const BLUE = "#0055a5", RED = "#ee2e24";
+const BLUE = "#0055a5", RED = "#ee2e24", GOLD = "#ffda69";
 const BALL_RADIUS = 12;
+const BALL_FAR_RADIUS = 7;
 
 // The game does not animate until the player starts it.
 export function GoalieGame() {
@@ -16,9 +17,11 @@ export function GoalieGame() {
     const el = canvas.current;
     const ctx = el?.getContext("2d");
     if (!el || !ctx) return;
+    const panels = soccerBallPanels();
     let state: GoalieState = initialGoalie();
     try { state = { ...state, best: Number(localStorage.getItem(BEST_KEY)) || 0 }; } catch { /* storage blocked */ }
-    let flash = 0, frame = 0, last = 0, width = 0, height = 0;
+    let frame = 0, last = 0, width = 0, height = 0;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const ziggy = new Image();
     ziggy.src = "/ziggy.png";
     ziggy.onload = () => resize();
@@ -74,11 +77,10 @@ export function GoalieGame() {
         const result = step(state, dt);
         state = result.state;
         if (result.outcome) {
-          setScore(`${result.outcome === "save" ? "Save" : "Goal"}. Saves: ${state.saves}. Goals: ${state.goals}.`);
-          flash = 0.6;
+          const call = result.outcome === "save" ? (state.streak > 1 ? `Save! ${state.streak} in a row.` : "Save!") : "Goal.";
+          setScore(`${call} Saves: ${state.saves}. Goals: ${state.goals}.`);
           if (state.best > 0) try { localStorage.setItem(BEST_KEY, String(state.best)); } catch { /* storage blocked */ }
         }
-        flash = Math.max(0, flash - dt);
         draw();
         if (state.phase === "playing") frame = requestAnimationFrame(tick);
       };
@@ -90,13 +92,15 @@ export function GoalieGame() {
     function draw() {
       if (!ctx || !width || !height) return;
       const px = (x: number) => x * width, py = (y: number) => y * height;
+      const result = resultAt(state);
+      const animate = !motion.matches;
       ctx.clearRect(0, 0, width, height);
       // Pitch stripes and a penalty spot.
       for (let i = 0; i < 6; i++) { ctx.fillStyle = i % 2 ? "#eaf4ec" : "#e1efe4"; ctx.fillRect(0, (i * height) / 6, width, height / 6 + 1); }
       ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(px(0.5), py(SPOT_Y), 3, 0, Math.PI * 2); ctx.fill();
       // Goal: net behind the line, then posts and crossbar in club colours.
       const left = px(GOAL_LEFT), right = px(GOAL_RIGHT), line = py(GOAL_LINE), back = height - 2;
-      const shake = state.last === "goal" && flash > 0 ? Math.sin(flash * 60) * 2 : 0;
+      const shake = animate && result?.outcome === "goal" ? Math.sin(result.progress * 45) * (1 - result.progress) * 2 : 0;
       ctx.strokeStyle = "#c9d3dc"; ctx.lineWidth = 1;
       for (let x = left; x <= right; x += 12) { ctx.beginPath(); ctx.moveTo(x + shake, line); ctx.lineTo(x + shake, back); ctx.stroke(); }
       for (let y = line; y <= back; y += 8) { ctx.beginPath(); ctx.moveTo(left, y + shake / 2); ctx.lineTo(right, y + shake / 2); ctx.stroke(); }
@@ -113,9 +117,15 @@ export function GoalieGame() {
         ctx.drawImage(ziggy, -w / 2, -size, w, size);
         ctx.restore();
       }
-      if (state.shot) {
+      if (result?.outcome === "save") {
+        if (animate && result.progress < 0.55) drawSaveImpact(ctx, px(result.impactX), line, result.progress / 0.55);
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, (1 - result.progress) * 3);
+        drawBall(ctx, panels, px(result.x), py(result.y), result.depth);
+        ctx.restore();
+      } else if (state.shot) {
         const ball = ballAt(state.shot);
-        drawBall(ctx, px(ball.x), py(ball.y), 5 + ball.depth * (BALL_RADIUS - 5));
+        drawBall(ctx, panels, px(ball.x), py(ball.y), ball.depth);
       }
       // Scoreboard and prompts.
       ctx.textAlign = "left"; ctx.textBaseline = "top";
@@ -126,14 +136,18 @@ export function GoalieGame() {
         ctx.fillText(`Best streak ${state.best}`, width - 12, 10);
       }
       if (state.phase === "idle") banner("Tap or click to play in goal", "Move to keep Ziggy between the ball and the net");
-      else if (flash > 0 && state.last) banner(state.last === "save" ? (state.streak >= 3 ? `Save! ${state.streak} in a row` : "Save!") : "Goal…", "");
+      else if (result?.outcome === "save") {
+        const label = state.streak > 1 ? `${state.streak} SAVES IN A ROW!` : "BIG SAVE!";
+        const scale = animate ? 1 + 0.22 * Math.max(0, 1 - result.progress * 5) : 1;
+        drawSaveBadge(ctx, width / 2, height * 0.28, label, scale);
+      } else if (result?.outcome === "goal") banner("Goal…", "", RED);
     }
 
-    function banner(title: string, sub: string) {
+    function banner(title: string, sub: string, color = BLUE) {
       if (!ctx) return;
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.font = "800 18px system-ui, -apple-system, sans-serif";
-      ctx.fillStyle = state.last === "goal" && state.phase === "playing" ? RED : BLUE;
+      ctx.fillStyle = color;
       ctx.fillText(title, width / 2, height * 0.42);
       if (sub) { ctx.font = "600 12px system-ui, -apple-system, sans-serif"; ctx.fillStyle = "#454545"; ctx.fillText(sub, width / 2, height * 0.42 + 22); }
     }
@@ -156,17 +170,70 @@ export function GoalieGame() {
   </>;
 }
 
-function drawBall(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
+function drawSaveImpact(ctx: CanvasRenderingContext2D, x: number, y: number, progress: number) {
+  const radius = BALL_RADIUS + progress * 26;
+  ctx.save();
+  ctx.globalAlpha = 1 - progress;
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, Math.PI, 2 * Math.PI);
+  for (let ray = 0; ray < 5; ray++) {
+    const angle = Math.PI * (1.1 + 0.2 * ray);
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    ctx.moveTo(x + dx * (radius + 4), y + dy * (radius + 4));
+    ctx.lineTo(x + dx * (radius + 12), y + dy * (radius + 12));
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSaveBadge(ctx: CanvasRenderingContext2D, x: number, y: number, label: string, scale: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.font = "900 17px system-ui, -apple-system, sans-serif";
+  const half = ctx.measureText(label).width / 2 + 15;
+  ctx.fillStyle = BLUE;
+  ctx.strokeStyle = GOLD;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-half, -16, 2 * half, 32, 16);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, 0, 1);
+  ctx.restore();
+}
+
+function soccerBallPanels() {
+  const panels = new Path2D("M0 -.38 L.36 -.12 .22 .31 -.22 .31 -.36 -.12 Z");
+  const rim = new Path2D("M-.26 -1.1 H.26 L.28 -.82 0 -.62 -.28 -.82 Z");
+  const rotation = new DOMMatrix();
+  for (let i = 0; i < 5; i++) {
+    panels.addPath(rim, rotation);
+    rotation.rotateSelf(72);
+  }
+  return panels;
+}
+
+function drawBall(ctx: CanvasRenderingContext2D, panels: Path2D, x: number, y: number, depth: number) {
+  const r = BALL_FAR_RADIUS + depth * (BALL_RADIUS - BALL_FAR_RADIUS);
   ctx.save();
   ctx.fillStyle = "#0002"; ctx.beginPath(); ctx.ellipse(x, y + r * 0.9, r * 0.9, r * 0.3, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = "#fff"; ctx.strokeStyle = "#111"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = "#111"; ctx.beginPath();
-  for (let i = 0; i < 5; i++) {
-    const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
-    const fn = i ? ctx.lineTo : ctx.moveTo;
-    fn.call(ctx, x + Math.cos(a) * r * 0.42, y + Math.sin(a) * r * 0.42);
-  }
+  ctx.translate(x, y);
+  ctx.scale(r, r);
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  ctx.fillStyle = "#fff";
   ctx.fill();
+  ctx.strokeStyle = "#111";
+  ctx.lineWidth = 1 / r;
+  ctx.stroke();
+  ctx.clip();
+  ctx.fillStyle = "#111";
+  ctx.fill(panels);
   ctx.restore();
 }
